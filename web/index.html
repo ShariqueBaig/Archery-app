@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SteadyShot — Web Test</title>
+  <style>
+    :root{--bg:#ffffff;--accent:#0a84ff;--hold:#d1e7dd;--rest:#f8d7da}
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial; margin:0; background:var(--bg); color:#111}
+    header{padding:14px 16px; background:#111; color:#fff}
+    .container{padding:12px; max-width:900px; margin:0 auto}
+    .tabs{display:flex; gap:8px; margin:12px 0}
+    .tab{flex:1; padding:10px; background:#eee; text-align:center; border-radius:6px; cursor:pointer}
+    .tab.active{background:var(--accent); color:#fff}
+    .panel{padding:12px; border-radius:8px; border:1px solid #ddd; min-height:320px}
+    .bigTap{display:flex;flex-direction:column; align-items:center; justify-content:center; height:220px; border-radius:8px; border:3px dashed #ccc; margin:12px 0}
+    .bigTap .label{font-size:18px}
+    .bigTap .time{font-size:36px; font-weight:700}
+    .row{display:flex; gap:8px; align-items:center}
+    .spacer{flex:1}
+    .controls{display:flex; gap:8px; margin-top:10px}
+    input[type=number]{width:80px;padding:6px;border-radius:6px;border:1px solid #ccc}
+    button{padding:8px 12px;border-radius:6px;border:0;background:var(--accent);color:#fff;cursor:pointer}
+    button.ghost{background:#eee;color:#111}
+    .reps{font-weight:600}
+    footer{padding:8px;text-align:center;color:#666;font-size:13px}
+    @media (max-width:480px){ .bigTap{height:180px} }
+  </style>
+</head>
+<body>
+  <header><strong>SteadyShot — quick web tester</strong></header>
+  <div class="container">
+    <div class="tabs">
+      <div class="tab active" data-tab="hold">Hold = Rest</div>
+      <div class="tab" data-tab="max">Max Hold / Double Rest</div>
+      <div class="tab" data-tab="stop">Stopwatch</div>
+    </div>
+
+    <div id="panel" class="panel">
+      <!-- Held content injected by JS -->
+    </div>
+
+    <footer>Open this page on your phone's browser (same Wi‑Fi) to test. Vibration & sound used when available.</footer>
+  </div>
+
+<script>
+// Utility: beep using WebAudio
+function beep(ms=200, freq=880){
+  try{
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = freq;
+    o.connect(g); g.connect(ctx.destination);
+    o.start(); g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + 0.01);
+    setTimeout(()=>{
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.02);
+      o.stop(ctx.currentTime + 0.03);
+      try{ctx.close()}catch(e){}
+    }, ms);
+  }catch(e){console.log('beep failed',e)}
+}
+function vibrate(ms=200){ if(navigator.vibrate) navigator.vibrate(ms); }
+
+// Tabs
+const tabs = document.querySelectorAll('.tab');
+const panel = document.getElementById('panel');
+let active = 'hold';
+for(const t of tabs){ t.addEventListener('click', ()=>{ tabs.forEach(x=>x.classList.remove('active')); t.classList.add('active'); active=t.dataset.tab; render(); }); }
+
+// Shared helpers
+function makeBtn(text, cls, onClick){ const b=document.createElement('button'); b.textContent=text; if(cls) b.className=cls; b.onclick=onClick; return b; }
+
+// Hold=Rest mode
+function renderHold(){
+  panel.innerHTML = '';
+  let hold = 7, rest = 7;
+  let phase = 'idle'; // hold/rest/paused
+  let reps = 0;
+  let startTs = null, remaining = 0, raf=null;
+
+  const title = document.createElement('div'); title.innerHTML = '<h3>Hold = Rest</h3>';
+  const cfg = document.createElement('div'); cfg.className='row';
+  cfg.innerHTML = `<div>Hold (s)<br/><input id='holdIn' type='number' min='1' value='${hold}'></div><div>Rest (s)<br/><input id='restIn' type='number' min='1' value='${rest}'></div><div class='spacer'></div><div class='reps'>Reps: <span id='reps'>0</span></div>`;
+  panel.appendChild(title); panel.appendChild(cfg);
+
+  const big = document.createElement('div'); big.className='bigTap'; big.innerHTML="<div class='label'>Tap area</div><div class='time'>0.0s</div>";
+  panel.appendChild(big);
+
+  const controls = document.createElement('div'); controls.className='controls';
+  const resetBtn = makeBtn('Reset','ghost', ()=>{ stop(); reps=0; updateReps(); phase='idle'; updateUI(); });
+  controls.appendChild(resetBtn);
+  panel.appendChild(controls);
+
+  const hIn = cfg.querySelector('#holdIn'); const rIn = cfg.querySelector('#restIn');
+  hIn.addEventListener('change', ()=>{hold = Math.max(1,parseInt(hIn.value)||1)});
+  rIn.addEventListener('change', ()=>{rest = Math.max(1,parseInt(rIn.value)||1)});
+
+  function updateReps(){ cfg.querySelector('#reps').textContent = reps; }
+
+  function updateUI(){
+    const timeEl = big.querySelector('.time');
+    if(phase==='idle'){ big.style.background=''; timeEl.textContent = `${(hold).toFixed(1)}s`; }
+    else if(phase==='hold'){ big.style.background=getComputedStyle(document.documentElement).getPropertyValue('--hold'); timeEl.textContent = `${(remaining/1000).toFixed(1)}s`; }
+    else if(phase==='rest'){ big.style.background=getComputedStyle(document.documentElement).getPropertyValue('--rest'); timeEl.textContent = `${(remaining/1000).toFixed(1)}s`; }
+    else if(phase==='paused'){ big.style.background='#f0f0f0'; }
+  }
+
+  function tick(){
+    const now = Date.now();
+    const rem = Math.max(0, remaining - (now - startTs));
+    remaining = rem; startTs = now;
+    if(rem <= 0){
+      if(phase==='hold'){
+        beep(); vibrate(200);
+        // start rest
+        phase='rest'; remaining = rest*1000; startTs = Date.now();
+      } else if(phase==='rest'){
+        beep(); vibrate(200);
+        reps++; updateReps();
+        phase='hold'; remaining = hold*1000; startTs = Date.now();
+      }
+    }
+    updateUI();
+    if(phase==='hold' || phase==='rest') raf = setTimeout(tick, 100);
+  }
+
+  function start(){ if(phase==='idle'){ phase='hold'; remaining = hold*1000; startTs=Date.now(); tick(); } else if(phase==='paused'){ phase='hold'; startTs=Date.now(); tick(); } }
+  function pause(){ phase='paused'; if(raf) clearTimeout(raf); }
+  function stop(){ if(raf) clearTimeout(raf); phase='idle'; }
+
+  big.addEventListener('click', ()=>{
+    if(phase==='idle') start();
+    else if(phase==='hold' || phase==='rest') pause();
+    else if(phase==='paused') start();
+  });
+
+  updateUI();
+}
+
+// Max Hold / Double Rest
+function renderMax(){
+  panel.innerHTML='';
+  let phase='idle'; // idle, holding, resting, paused
+  let holdMs=0; let restEnd=0; let raf=null; let startTs=null; let sessions=0;
+
+  const title = document.createElement('div'); title.innerHTML = '<h3>Max Hold / Double Rest</h3>';
+  panel.appendChild(title);
+
+  const big = document.createElement('div'); big.className='bigTap'; big.innerHTML="<div class='label'>Tap to start</div><div class='time'>0.0s</div>";
+  panel.appendChild(big);
+
+  const controls = document.createElement('div'); controls.className='controls';
+  const resetBtn = makeBtn('Reset','ghost', ()=>{ stop(); sessions=0; updateSessions(); });
+  controls.appendChild(resetBtn);
+  const sessionsEl = document.createElement('div'); sessionsEl.className='reps'; sessionsEl.textContent='Sessions: 0'; controls.appendChild(sessionsEl);
+  panel.appendChild(controls);
+
+  function updateSessions(){ sessionsEl.textContent = 'Sessions: '+sessions; }
+  function updateUI(){ const timeEl = big.querySelector('.time'); if(phase==='idle'){ timeEl.textContent='0.0s'; big.querySelector('.label').textContent='Tap to start hold'; big.style.background=''; }
+    else if(phase==='holding'){ big.querySelector('.label').textContent='Holding... tap to stop'; big.style.background=getComputedStyle(document.documentElement).getPropertyValue('--hold'); timeEl.textContent=(holdMs/1000).toFixed(1)+'s'; }
+    else if(phase==='resting'){ big.querySelector('.label').textContent='Resting'; big.style.background=getComputedStyle(document.documentElement).getPropertyValue('--rest'); timeEl.textContent=Math.max(0,((restEnd-Date.now())/1000)).toFixed(1)+'s'; }
+    else if(phase==='paused'){ big.querySelector('.label').textContent='Paused'; big.style.background='#f0f0f0'; }
+  }
+
+  function tickHold(){ const now=Date.now(); holdMs = now - startTs; updateUI(); raf = setTimeout(tickHold, 100); }
+  function tickRest(){ const now=Date.now(); if(now>=restEnd){ beep(); vibrate(300); sessions++; updateSessions(); phase='idle'; updateUI(); } else { updateUI(); raf = setTimeout(tickRest, 150);} }
+
+  big.addEventListener('click', ()=>{
+    if(phase==='idle'){ phase='holding'; startTs=Date.now(); holdMs=0; tickHold(); }
+    else if(phase==='holding'){ // stop hold, start rest
+      if(raf) clearTimeout(raf);
+      const finalHold = holdMs;
+      restEnd = Date.now() + finalHold*2;
+      phase='resting'; tickRest();
+    } else if(phase==='resting'){ // allow pause
+      if(raf){ clearTimeout(raf); } phase='paused'; updateUI();
+    } else if(phase==='paused'){ // resume rest if had restEnd
+      if(restEnd && restEnd>Date.now()){ phase='resting'; tickRest(); }
+    }
+  });
+
+  function stop(){ if(raf) clearTimeout(raf); phase='idle'; holdMs=0; restEnd=0; updateUI(); }
+  updateUI();
+}
+
+// Stopwatch
+function renderStop(){ panel.innerHTML=''; let startTs=null, elapsed=0, raf=null, running=false;
+  const title = document.createElement('div'); title.innerHTML = '<h3>Stopwatch</h3>';
+  panel.appendChild(title);
+  const box = document.createElement('div'); box.className='bigTap'; box.innerHTML="<div class='label'>Stopwatch</div><div class='time'>00:00</div>"; panel.appendChild(box);
+  const controls = document.createElement('div'); controls.className='controls'; const startBtn = makeBtn('Start',null, ()=>{ if(!running){ startTs=Date.now()-elapsed; running=true; tick(); startBtn.textContent='Stop'; } else { running=false; if(raf) clearTimeout(raf); startBtn.textContent='Start'; } }); const resetBtn = makeBtn('Reset','ghost', ()=>{ if(raf) clearTimeout(raf); elapsed=0; running=false; startBtn.textContent='Start'; updateUI(); }); controls.appendChild(startBtn); controls.appendChild(resetBtn); panel.appendChild(controls);
+  function tick(){ elapsed = Date.now()-startTs; updateUI(); raf = setTimeout(tick, 200); }
+  function updateUI(){ const s = Math.floor(elapsed/1000); const mm = String(Math.floor(s/60)).padStart(2,'0'); const ss = String(s%60).padStart(2,'0'); box.querySelector('.time').textContent = mm+':'+ss; }
+  updateUI();
+}
+
+function render(){ if(active==='hold') renderHold(); else if(active==='max') renderMax(); else renderStop(); }
+
+render();
+</script>
+</body>
+</html>

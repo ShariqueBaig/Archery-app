@@ -53,4 +53,6 @@ If you want, I can:
 - Add a simple manifest/service-worker to make it a PWA for installing to home screen.
 - Convert this into a small React app or host it for you (GitHub Pages / Netlify).
 
+I added PWA support (manifest + service worker), a settings panel (sound / vibrate / keep-screen-awake), tap debounce, and local session history stored in localStorage. Use the settings button (⚙️) in the top-right to toggle options and view history.
+
 Which one next?
